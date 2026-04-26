@@ -1,7 +1,17 @@
-import { Client, Events, GatewayIntentBits, Message, TextChannel } from 'discord.js';
+import fs from 'fs';
+import path from 'path';
+
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  Message,
+  TextChannel,
+} from 'discord.js';
 
 import { ASSISTANT_NAME, TRIGGER_PATTERN } from '../config.js';
 import { readEnvFile } from '../env.js';
+import { resolveGroupFolderPath } from '../group-folder.js';
 import { logger } from '../logger.js';
 import { registerChannel, ChannelOpts } from './registry.js';
 import {
@@ -27,6 +37,39 @@ export class DiscordChannel implements Channel {
   constructor(botToken: string, opts: DiscordChannelOpts) {
     this.botToken = botToken;
     this.opts = opts;
+  }
+
+  private async downloadAttachment(
+    url: string,
+    groupFolder: string,
+    filename: string,
+  ): Promise<string | null> {
+    try {
+      const groupDir = resolveGroupFolderPath(groupFolder);
+      const attachDir = path.join(groupDir, 'attachments');
+      fs.mkdirSync(attachDir, { recursive: true });
+
+      const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const destPath = path.join(attachDir, safeName);
+
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        logger.warn(
+          { url, status: resp.status },
+          'Discord attachment download failed',
+        );
+        return null;
+      }
+
+      const buffer = Buffer.from(await resp.arrayBuffer());
+      fs.writeFileSync(destPath, buffer);
+
+      logger.info({ dest: destPath }, 'Discord attachment downloaded');
+      return `/workspace/group/attachments/${safeName}`;
+    } catch (err) {
+      logger.error({ err }, 'Failed to download Discord attachment');
+      return null;
+    }
   }
 
   async connect(): Promise<void> {
@@ -86,25 +129,35 @@ export class DiscordChannel implements Channel {
         }
       }
 
-      // Handle attachments — store placeholders so the agent knows something was sent
+      // Handle attachments — download images, placeholder for everything else
       if (message.attachments.size > 0) {
-        const attachmentDescriptions = [...message.attachments.values()].map((att) => {
-          const contentType = att.contentType || '';
-          if (contentType.startsWith('image/')) {
-            return `[Image: ${att.name || 'image'}]`;
-          } else if (contentType.startsWith('video/')) {
-            return `[Video: ${att.name || 'video'}]`;
-          } else if (contentType.startsWith('audio/')) {
-            return `[Audio: ${att.name || 'audio'}]`;
-          } else {
-            return `[File: ${att.name || 'file'}]`;
-          }
-        });
-        if (content) {
-          content = `${content}\n${attachmentDescriptions.join('\n')}`;
-        } else {
-          content = attachmentDescriptions.join('\n');
-        }
+        const group = this.opts.registeredGroups()[chatJid];
+        const parts: string[] = await Promise.all(
+          [...message.attachments.values()].map(async (att) => {
+            const contentType = att.contentType || '';
+            const name = att.name || 'file';
+            if (contentType.startsWith('image/')) {
+              if (group && att.url) {
+                const ext = path.extname(name) || '.png';
+                const base = path.basename(name, ext);
+                const safeName = `${base}_${msgId}${ext}`;
+                const filePath = await this.downloadAttachment(
+                  att.url,
+                  group.folder,
+                  safeName,
+                );
+                if (filePath) return `[Image: ${filePath}]`;
+              }
+              return `[Image: ${name}]`;
+            }
+            if (contentType.startsWith('video/')) return `[Video: ${name}]`;
+            if (contentType.startsWith('audio/')) return `[Audio: ${name}]`;
+            return `[File: ${name}]`;
+          }),
+        );
+        content = content
+          ? `${content}\n${parts.join('\n')}`
+          : parts.join('\n');
       }
 
       // Handle reply context — include who the user is replying to
@@ -125,7 +178,13 @@ export class DiscordChannel implements Channel {
 
       // Store chat metadata for discovery
       const isGroup = message.guild !== null;
-      this.opts.onChatMetadata(chatJid, timestamp, chatName, 'discord', isGroup);
+      this.opts.onChatMetadata(
+        chatJid,
+        timestamp,
+        chatName,
+        'discord',
+        isGroup,
+      );
 
       // Only deliver full message for registered groups
       const group = this.opts.registeredGroups()[chatJid];

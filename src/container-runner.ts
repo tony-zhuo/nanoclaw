@@ -614,6 +614,10 @@ export async function runContainerAgent(
         return;
       }
 
+      // Clean up downloaded attachments after container finishes
+      const attachDir = path.join(groupDir, 'attachments');
+      fs.rmSync(attachDir, { recursive: true, force: true });
+
       // Streaming mode: wait for output chain to settle, return completion marker
       if (onOutput) {
         outputChain.then(() => {
