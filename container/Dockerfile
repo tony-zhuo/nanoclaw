@@ -24,7 +24,13 @@ RUN apt-get update && apt-get install -y \
     libxshmfence1 \
     curl \
     git \
+    python3 \
+    python3-pip \
+    pipx \
     && rm -rf /var/lib/apt/lists/*
+
+# Install tradingview-mcp-server for market data (Wyckoff analysis, coin_analysis, etc.)
+RUN pip3 install --break-system-packages tradingview-mcp-server
 
 # Set Chromium path for agent-browser
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium

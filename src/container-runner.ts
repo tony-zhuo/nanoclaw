@@ -260,6 +260,10 @@ async function buildContainerArgs(
     agent: agentIdentifier,
   });
   if (onecliApplied) {
+    // Python's requests library uses REQUESTS_CA_BUNDLE, not SSL_CERT_FILE.
+    // Without this, Python-based MCP servers (e.g. tradingview-mcp) fail with
+    // "self-signed certificate in certificate chain" when OneCLI proxies HTTPS.
+    args.push('-e', 'REQUESTS_CA_BUNDLE=/tmp/onecli-combined-ca.pem');
     logger.info({ containerName }, 'OneCLI gateway config applied');
   } else {
     logger.warn(
